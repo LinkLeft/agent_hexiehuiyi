@@ -1,0 +1,61 @@
+---
+config:
+  flowchart:
+    curve: linear
+---
+graph TD;
+	__start__([<p>__start__</p>]):::first
+	preflight(preflight)
+	advance_page(advance_page)
+	prepare_charts(prepare_charts)
+	await_charts(await_charts)
+	assemble(assemble)
+	repair(repair)
+	prepare_review(prepare_review)
+	await_review(await_review)
+	vision_repair(vision_repair)
+	human_gate(human_gate)
+	export(export)
+	__end__([<p>__end__</p>]):::last
+	__start__ --> preflight;
+	advance_page -.-> prepare_charts;
+	advance_page -.-> segment_page\3aextract;
+	assemble --> evaluate\3adeterministic;
+	await_charts --> process_blocks\3adispatch;
+	await_review -.-> human_gate;
+	await_review -.-> vision_repair;
+	evaluate\3abrowser -.-> prepare_review;
+	evaluate\3abrowser -.-> repair;
+	human_gate --> export;
+	preflight --> segment_page\3aextract;
+	prepare_charts --> await_charts;
+	prepare_review --> await_review;
+	process_blocks\3ajoin --> assemble;
+	repair --> process_blocks\3adispatch;
+	segment_page\3acoverage --> advance_page;
+	vision_repair --> process_blocks\3adispatch;
+	export --> __end__;
+	subgraph segment_page
+	segment_page\3aextract(extract)
+	segment_page\3aprepare_vision(prepare_vision)
+	segment_page\3aawait_vision(await_vision)
+	segment_page\3acoverage(coverage)
+	segment_page\3aawait_vision --> segment_page\3acoverage;
+	segment_page\3aextract --> segment_page\3aprepare_vision;
+	segment_page\3aprepare_vision --> segment_page\3aawait_vision;
+	end
+	subgraph process_blocks
+	process_blocks\3adispatch(dispatch)
+	process_blocks\3aworker(worker)
+	process_blocks\3ajoin(join)
+	process_blocks\3adispatch -.-> process_blocks\3aworker;
+	process_blocks\3aworker --> process_blocks\3ajoin;
+	end
+	subgraph evaluate
+	evaluate\3adeterministic(deterministic)
+	evaluate\3abrowser(browser)
+	evaluate\3adeterministic --> evaluate\3abrowser;
+	end
+	classDef default fill:#f2f0ff,line-height:1.2
+	classDef first fill-opacity:0
+	classDef last fill:#bfb6fc

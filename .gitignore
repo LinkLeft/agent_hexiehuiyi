@@ -1,0 +1,24 @@
+# Python / environment
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.env
+.env.*
+!.env.example
+
+# Local data: research PDFs, model weights, checkpoints, experiment outputs
+data/
+outputs/
+tmp/
+*.sqlite3
+*.pdf
+
+# Private local configuration (real source group IDs)
+source_groups.local.json
+
+# Experiment records and stage reports (Markdown), keep only README
+*.md
+!README.md
+阶段性汇报/

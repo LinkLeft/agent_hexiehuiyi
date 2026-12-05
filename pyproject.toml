@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "visione-research-agent"
+version = "0.1.0"
+description = "Independent LangGraph orchestration scaffold for investment research"
+requires-python = ">=3.12"
+dependencies = ["langgraph==1.2.22", "langgraph-checkpoint-sqlite==3.1.3", "mcp==1.30.0", "pypdf==7.1.0", "PyMuPDF==1.27.2.2", "Pillow==10.4.0", "playwright==1.65.2", "zstandard==0.25.0", "jieba==0.42.1"]
+
+[project.optional-dependencies]
+knowledge = ["docling==2.60.1", "rapidocr-onnxruntime==1.4.4", "sentence-transformers==3.4.1", "numpy==2.2.6"]
+
+[tool.setuptools.packages.find]
+include = ["research_agent*"]
