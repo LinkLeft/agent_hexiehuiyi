@@ -54,7 +54,12 @@ def main():
         if args.command=='start':result=start(args.folder,args.database,args.question,args.principal,read(args.filters) if args.filters else None,args.mode,args.rerank,args.model_cache,experimental_units=args.experimental_units,evidence_completion=args.evidence_completion,first_pass_planning=args.first_pass_planning,typed_delivery=args.typed_delivery)
         elif args.command=='resume':result=resume(args.folder)
         elif args.command=='import':result=import_result(args.folder,args.response)
-        else:result=read(Path(args.folder)/'pending.json')
+        else:
+            from ..knowledge.store import sha
+            pending=read(Path(args.folder)/'pending.json');task=read(pending['task_path'])
+            # Envelope for the dialogue GPT result; fill context_id and result, then run `import`.
+            result={**pending,'task_sha256':sha(task),'response_template':{'task_id':task['task_id'],'task_sha256':sha(task),
+                    'actor':'GPT_dialogue','context_id':'<填写本次 GPT 对话的标识>','result':{}}}
     print(json.dumps(result,ensure_ascii=False,indent=2))
 
 if __name__=='__main__':main()

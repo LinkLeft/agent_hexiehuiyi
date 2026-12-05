@@ -14,6 +14,9 @@ def main():
     parser = argparse.ArgumentParser(description="AI 文档压缩、生命周期与证据检索；不删除原件")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("doctor")
+    fetch_models = sub.add_parser("fetch-models", help="下载入库所需的 Docling 模型（逐文件校验，不使用符号链接）")
+    fetch_models.add_argument("--with-retrieval", action="store_true", help="同时下载混合检索用的向量与重排模型")
+    fetch_models.add_argument("--model-cache", help="向量与重排模型目录，默认 data/models")
     build = sub.add_parser("build")
     build.add_argument("manifest"); build.add_argument("output"); build.add_argument("--as-of", required=True)
     build.add_argument("--parser", choices=["native", "docling"], default="docling")
@@ -38,7 +41,10 @@ def main():
     p = sub.add_parser("evaluate"); p.add_argument("database"); p.add_argument("suite"); p.add_argument("destination"); p.add_argument("--lexical-only", action="store_true"); p.add_argument("--model-cache"); p.add_argument("--rerank", action="store_true")
     args = parser.parse_args()
     c = args.command
-    if c == "doctor":
+    if c == "fetch-models":
+        from .models import fetch_project_models
+        result = fetch_project_models(args.with_retrieval, args.model_cache)
+    elif c == "doctor":
         result = {m: importlib.util.find_spec(m) is not None for m in ("zstandard", "docling", "rapidocr_onnxruntime", "sentence_transformers", "jieba")}
     elif c == "build":
         root = Path(__file__).resolve().parents[2]

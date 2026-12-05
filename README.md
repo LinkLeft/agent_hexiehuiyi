@@ -2,6 +2,207 @@
 
 建立日期：2026-11-15。
 
+## 从零开始运行（新电脑）
+
+以下步骤已在全新 clone 的目录中逐条实测。命令都在仓库根目录的 PowerShell 中执行。本节之后的内容是开发记录，其中链接的 md 文档和 `outputs/` 目录没有纳入版本库，在仓库中打不开属正常。
+
+### 0. 环境要求
+
+- Windows 10/11（依赖锁文件固定了 `pywin32`），Python 3.12 及以上。
+- 能访问 PyPI 与 huggingface.co。国内网络可先设置 `$env:HF_ENDPOINT = "https://hf-mirror.com"`，第 2 步下载后仍按官方哈希校验。
+- 磁盘：虚拟环境约 2 GB（含 torch），模型约 1.3 GB。
+- 只有旧的 PDF→HTML 转换流程（`convert`）需要本机安装 Microsoft Edge。
+
+### 1. 建环境、装依赖
+
+```powershell
+git clone https://github.com/LinkLeft/agent_hexiehuiyi.git
+cd agent_hexiehuiyi
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.lock.txt
+.\.venv\Scripts\python.exe -m pip install -r requirements-knowledge-lock.txt
+.\.venv\Scripts\python.exe -m research_agent.knowledge doctor   # 五项都应为 true
+.\.venv\Scripts\python.exe -m unittest discover -s tests        # 应全部通过；1 项因缺本地实验脚本而跳过
+```
+
+第一个依赖文件只够运行离线 demo 和资料获取；入库压缩与 RAG 需要第二个（docling、torch 等）。
+
+### 2. 下载模型
+
+```powershell
+.\.venv\Scripts\python.exe -m research_agent.knowledge fetch-models --with-retrieval
+```
+
+- 两个 Docling 模型（约 385 MB）下载到 `data/models/docling/`，入库压缩时自动使用。
+- `--with-retrieval` 另下载向量模型 multilingual-e5-small 与重排模型 mmarco-mMiniLMv2（约 941 MB）到 `data/models/`；只做关键词检索可以不加。
+- 版本固定为实验所用的提交，逐文件校验 SHA-256，不使用符号链接。不要跳过这一步让程序首次运行时自动下载：在未开启开发者模式的 Windows 上，HuggingFace 自动下载会因无法创建符号链接而失败（WinError 1314）。
+- 中断后重新执行即可，已校验通过的文件不会重复下载。
+
+### 3. 离线 demo（验证编排，不需要模型）
+
+```powershell
+.\.venv\Scripts\python.exe -m research_agent demo
+```
+
+### 4. 准备 PDF 与清单（manifest）
+
+**方式 A：自备 PDF。** 写一个清单文件，例如 `manifest.json`：
+
+```json
+{
+  "date": "2026-12-05",
+  "downloads": [
+    {"path": "D:/reports/example.pdf", "name": "example.pdf", "source": "local",
+     "source_date": "2026-11-12", "published_at": "2026-11-12"}
+  ]
+}
+```
+
+| 字段 | 说明 |
+|---|---|
+| `path` | 必填。PDF 的绝对路径，或相对仓库根目录的路径 |
+| `name` | 显示名 |
+| `source` | 来源名称 |
+| `source_date` / `published_at` | 可选。来源帖子时间 / 报告发布日期 |
+| `sha256` | 可选。填写后会校验文件内容 |
+| 顶层 `date` | 可选。入库日期 |
+
+**方式 B：从原投研系统获取。** 需要原系统 MCP 的访问地址（含 key）和两颗星球的群组 ID：
+
+```powershell
+$env:VISIONE_MCP_URL = "<原系统提供的 MCP HTTPS 地址>"
+Copy-Item source_groups.example.json source_groups.local.json   # 再把其中的群组 ID 改成真实值
+.\.venv\Scripts\python.exe -m research_agent fetch --query "NVIDIA" --source "180K Research" --max-items 2 --max-files 2
+```
+
+PDF 保存在 `data/files/`。运行生成的 `outputs/<run_id>/state.json` 可直接作为第 5 步的清单。
+
+### 5. 入库压缩（PDF → 证据包）
+
+```powershell
+.\.venv\Scripts\python.exe -m research_agent.knowledge build manifest.json outputs\batch1 --as-of 2026-12-05
+```
+
+- 默认用 Docling 解析（需要第 2 步的模型）；加 `--parser native` 则不使用模型，速度更快。
+- 每份 PDF 的证据包在 `outputs\batch1\documents\<文档ID>\candidate\`，体积汇总在 `outputs\batch1\report.json`。流程最后停在"等待审查"（`needs_review`）属正常，审查入口见 `knowledge review`。
+- 中断后执行 `knowledge resume outputs\batch1` 继续。
+- 查看证据包内容：`knowledge read <candidate 目录> --blocks <块ID>`；把图表块渲染成图片：`knowledge figure <candidate 目录> <块ID>`。
+
+### 6. 建索引并检索
+
+```powershell
+.\.venv\Scripts\python.exe -m research_agent.rag index outputs\index.sqlite3 outputs\batch1\documents\<文档ID>\candidate --experimental --model-cache data\models
+.\.venv\Scripts\python.exe -m research_agent.rag search outputs\index.sqlite3 "深信服 目标价" --mode hybrid --model-cache data\models
+```
+
+- 可以一次传入多个 candidate 目录。索引路径必须是新文件，重建时换一个文件名。
+- `--experimental`：未经人工审查的证据包必须加这个参数才能建索引，这是有意设置的验收关口。
+- 不需要向量时，建索引加 `--lexical-only`，检索用默认的 `--mode lexical`，都不需要模型。
+
+### 7. 问答（GPT 对话协作）
+
+系统不调用生成式模型 API。需要 GPT 判断的四个阶段——plan（规划）、assess（判断证据是否充分）、answer（作答）、review（独立复核）——会暂停并导出任务文件。把任务交给对话中的 GPT 完成，按下面的格式写成结果文件，导入后继续运行。
+
+```powershell
+# 启动；运行目录必须是新目录
+.\.venv\Scripts\python.exe -m research_agent.rag start outputs\runs\q1 outputs\index.sqlite3 "深信服的目标价是多少？" --mode hybrid --model-cache data\models
+# 查看当前任务：输出任务文件路径、task_sha256 和结果模板
+.\.venv\Scripts\python.exe -m research_agent.rag pending outputs\runs\q1
+# 把 GPT 的结果填进模板，保存为 response.json，然后导入并继续
+.\.venv\Scripts\python.exe -m research_agent.rag import outputs\runs\q1 response.json
+.\.venv\Scripts\python.exe -m research_agent.rag resume outputs\runs\q1
+```
+
+- 重复 `pending → import → resume`，直到状态不再是 `waiting_for_GPT`。顺序为 plan → assess（证据不足时最多补查 2 轮）→ answer → review（不通过时最多修订 2 次）。
+- 最终状态 `completed_model_review` 表示通过了模型复核，**不等于人工验收**。
+- `start` 可选的增强参数：`--typed-delivery`（图表与正文分流交付）、`--first-pass-planning`（首轮查询拆分指导）、`--evidence-completion`（比较题按报告补齐证据）。
+
+#### GPT 结果文件格式
+
+每个阶段的结果文件外层格式相同，`rag pending` 输出的 `response_template` 已经填好前两项：
+
+```json
+{
+  "task_id": "<当前任务 ID>",
+  "task_sha256": "<rag pending 输出的 task_sha256>",
+  "actor": "GPT_dialogue",
+  "context_id": "<本次 GPT 对话的标识，任意非空字符串>",
+  "result": {}
+}
+```
+
+- 任务文件的 `payload` 里有本阶段需要的全部材料：`contract` 写明本阶段的要求，answer 阶段另有 `reader_instructions`。
+- 任务、索引或证据包在导入前被改动过，结果会被拒收；同一任务不能导入两份不同的结果。
+- review 阶段的 `context_id` 必须与 answer 阶段不同，即由另一个对话独立复核。
+
+各阶段 `result` 的最小示例：
+
+**plan（规划）**
+
+```json
+{"task_type": "fact",
+ "subquestions": [{"id": "pt", "query": "Sangfor price target", "filters": {},
+                   "required": ["目标价及其币种"], "quota": 2}],
+ "explanation": "单一事实查询"}
+```
+
+`task_type` 为 `fact` / `explanation` / `comparison` / `change` / `abstention`；1–4 个子查询，`quota` 合计不超过 8；子查询可选 `evidence_type`（`visual` 或 `text`）；`filters` 可用 `document_ids`、`entities`、`sources`、`kinds`、`published_from`、`published_to` 等。
+
+**assess（判断证据是否充分）**
+
+```json
+{"sufficient": true,
+ "requirements": [{"subquestion_id": "pt", "requirement": "目标价及其币种", "status": "supported",
+                   "evidence_ids": ["<文档ID>:<块ID>"], "explanation": "该块给出了目标价和币种"}]}
+```
+
+每条 `required` 恰好判定一次，`status` 为 `supported` / `missing` / `conflicting`。`evidence_ids` 只能取自任务 `payload.available_evidence_ids`。若 `sufficient` 为 false 且补查未满 2 轮，必须附 `followup_plan`（格式同 plan）。
+
+**answer（作答）**：先用工具把要引用的原文绑定到证据块，取输出中的 `matches[0]` 作为一条 binding：
+
+```powershell
+.\.venv\Scripts\python.exe -m research_agent.knowledge bind-quote <candidate 目录> "<原文中的一句话>" --blocks <块ID>
+```
+
+```json
+{"disposition": "answered",
+ "answer_draft": "<初稿>",
+ "answer": "<最终回答全文>",
+ "missing": [],
+ "claims": [{"text": "<回答中原样出现的一句话>", "kind": "source_fact", "bindings": ["<bind-quote 输出的 matches[0]>"]}],
+ "evidence_checks": {
+   "qualifiers": [],
+   "inferences": [],
+   "formula_consistency": {"applicable": false, "status": "not_applicable", "source_refs": [], "explanation": "无公式"},
+   "unit_check": {"status": "explicit", "source_refs": ["<binding 中的 reference.reference_id>"], "explanation": "原文写明币种"},
+   "self_check_completed": true}}
+```
+
+- `disposition`：`answered` / `partial` / `abstained`。证据不足时不能用 `answered`；`partial` 和 `abstained` 必须在 `missing` 中列出缺失内容。
+- 每条 claim 的 `text` 必须原样出现在 `answer` 中。`kind` 为 `source_fact` / `author_view` / `inference`；`inference` 需要写 `limitation`，且限定语也要出现在 `answer` 中。
+- binding 引用的证据必须是本次交付给读者的（见任务 `payload.reference_packages`）。原文中的 may、could 等限定词要在 `qualifiers` 中逐条对应。
+- 涉及计算时，用 `rag calculate` 由程序重算，结果写入 `calculations`。
+
+**review（独立复核）**
+
+```json
+{"verdict": "pass", "issues": [],
+ "checks": {"numbers": true, "entities_periods_units": true, "qualifiers": true, "source_conflicts": true,
+            "citation_support": true, "vision_used_when_required": true, "gaps_disclosed": true}}
+```
+
+7 项检查全部为 true 且 `issues` 为空时才能给 `pass`；否则给 `needs_revision`，流程退回 answer 阶段修订。
+
+### 常见问题
+
+- **跳过第 2 步、由程序自动下载模型时报 401 或 WinError 1314**：401 是本机存有已过期的 HuggingFace 登录令牌（删除 `%USERPROFILE%\.cache\huggingface\token` 或重新登录）；1314 是无权创建符号链接。两种情况都执行第 2 步即可解决。
+- **`rag index` 报 `Candidate packages require explicit experimental mode`**：加 `--experimental`，见第 6 步。
+- **`fetch` 报"未配置来源群组 ID"**：见第 4 步方式 B。
+
+---
+
+以下为开发记录。
+
 **最新 v20：检索按需解压（2026-11-25）**：命中文档后只加载命中页与必要关联页；一次查询内复用解压结果，前 20 个召回只展开前 8 个证据。14 份报告的 37 条关键词查询，前后完整返回内容一致；累计解压页数 **3,722 → 278（减少 92.53%）**，平均耗时 **769.7 → 365.2 ms**，P95 **1,607.4 → 726.2 ms**。新索引取消逐查询全包内容哈希，保留实时权限／版本检查、文件变动检测与实际读取对象的 SHA-256 校验；旧索引保留原校验，重建后才启用新方式。完整测试 102 项通过，最终专项另覆盖 1 项新增混合检索测试。文档包未变化，索引增加 253,952 B，未回收云端原件。见[详细报告](检索按需解压优化_2026-11-25.md)与[逐查询实测](outputs/lazy-retrieval-20261125-v20/benchmark.json)。实验关键词索引为 `outputs/lazy-retrieval-20261125-v20/after.sqlite3`；这些是本机预热测量，不代表完整 RAG 准确率或生产性能验收。
 
 **最新 v19：自动图组与引用绑定修复（2026-11-25）**：已知失败样例回归达到研究图组 **9/9**、扫描文字组 **2/2**；237 个区域在 3 个 DPI 下共 711 次像素对照一致。52 条限定语摘录完成工具绑定（37 条原生文字、15 条独立视觉复核），修正旧 9 处块号错配。新 4 份包为 **8,540,735 B，节省 16.5929%**，比 v18 增加 15,809 B 的归属／上下文元数据；14 份合计候选节省 **15.4280%**。完整测试 95 项通过。见[详细报告](自动图组与引用绑定修复_2026-11-25.md)、[总览与引用对照](outputs/group-routing-20261125-v19/comparison.html)、[最终图组并排对照](outputs/group-routing-20261125-v19/group-comparison-r3/index.html)。新 4 份选用 `outputs/group-routing-20261125-v19/packages-r3/`；旧 10 份仍用 v18。没有重跑 24 题盲答，未完成所有引用字段迁移或全页语义验收；原件保留，云端回收 0。

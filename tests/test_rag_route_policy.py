@@ -1,6 +1,12 @@
 import unittest
 
-from outputs.evaluate_rag_routes_v30 import audit_question, build_trial
+try:
+    from outputs.evaluate_rag_routes_v30 import audit_question, build_trial
+except ModuleNotFoundError as exc:
+    if not (exc.name or "").startswith("outputs"):
+        raise
+    # outputs/ holds local experiment scripts and data that are not tracked in git.
+    raise unittest.SkipTest("需要本地实验脚本 outputs/evaluate_rag_routes_v30.py（未纳入版本库）") from exc
 from research_agent.rag.contracts import validate_plan
 from research_agent.rag.route_types import suggest_evidence_type
 

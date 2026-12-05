@@ -54,3 +54,27 @@ class SegmentDownloadTests(unittest.TestCase):
 
 
 if __name__ == "__main__": unittest.main()
+
+
+class ProjectModelLayoutTests(unittest.TestCase):
+    def test_fetch_models_writes_where_pipeline_reads(self):
+        from research_agent.knowledge import models, layout
+        from research_agent.knowledge.retrieval import EMBEDDER, RERANKER
+        calls = []
+        with tempfile.TemporaryDirectory() as cache, \
+                patch.object(models, "fetch", side_effect=lambda repo, dest, rev="main", prefixes=(): calls.append((repo, Path(dest), rev, prefixes)) or str(dest)):
+            models.fetch_project_models(with_retrieval=True, model_cache=cache)
+            docling = Path(layout.__file__).resolve().parents[2]/"data/models/docling"
+            self.assertEqual([(c[0], c[1]) for c in calls[:2]],
+                             [("ds4sd/docling-layout-heron", docling/"ds4sd--docling-layout-heron"),
+                              ("ds4sd/docling-models", docling/"ds4sd--docling-models")])
+            self.assertEqual([(c[0], c[1]) for c in calls[2:]],
+                             [(EMBEDDER, Path(cache)/EMBEDDER.split("/")[-1]), (RERANKER, Path(cache)/RERANKER.split("/")[-1])])
+            self.assertTrue(all(len(c[2]) == 40 for c in calls))  # pinned commit revisions
+            self.assertEqual(calls[1][3], ("model_artifacts/tableformer/accurate",))
+
+    def test_docling_only_by_default(self):
+        from research_agent.knowledge import models
+        with patch.object(models, "fetch", side_effect=lambda *a, **k: "x") as fetch:
+            models.fetch_project_models()
+        self.assertEqual(fetch.call_count, 2)

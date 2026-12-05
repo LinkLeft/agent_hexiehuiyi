@@ -2,6 +2,7 @@
 from pathlib import Path
 from urllib.parse import quote
 import hashlib
+import os
 import requests
 import threading
 import time
@@ -96,7 +97,8 @@ def fetch(repo, destination, revision_name="main", prefixes=()):
 
 def _fetch(repo, destination, revision_name="main", prefixes=()):
     destination = Path(destination)
-    response = requests.get(f"https://huggingface.co/api/models/{repo}/revision/{revision_name}?blobs=true", timeout=(15, 30))
+    endpoint = os.environ.get("HF_ENDPOINT", "https://huggingface.co").rstrip("/")
+    response = requests.get(f"{endpoint}/api/models/{repo}/revision/{revision_name}?blobs=true", timeout=(15, 30))
     response.raise_for_status()
     info = response.json()
     revision = info["sha"]
@@ -126,7 +128,7 @@ def _fetch(repo, destination, revision_name="main", prefixes=()):
         # Public CDN may cache main while a commit-specific large-file URL stalls.
         # LFS checksum still binds bytes to the pinned API revision.
         ref = revision_name if expected else revision
-        url = f"https://huggingface.co/{repo}/resolve/{ref}/{quote(name)}"
+        url = f"{endpoint}/{repo}/resolve/{ref}/{quote(name)}"
         temporary = path.with_suffix(path.suffix+".part")
         digest = hashlib.sha256()
         if expected and item.get("size", 0) > 8*1024*1024:
@@ -150,3 +152,32 @@ def _fetch(repo, destination, revision_name="main", prefixes=()):
         records.append({"file": name, "bytes": path.stat().st_size, "sha256": digest.hexdigest()})
     write(destination/"download-provenance.json", {"repo": repo, "revision": revision, "files": records})
     return str(destination)
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+DOCLING_DIR = PROJECT_ROOT/"data/models/docling"
+# Revisions of the local models used in the recorded experiments. layout.py only
+# uses DOCLING_DIR when both Docling folders below carry download provenance.
+DOCLING_MODELS = (
+    ("ds4sd/docling-layout-heron", "8f39ad3c0b4c58e9c2d2c84a38465abf757272d8", ()),
+    ("ds4sd/docling-models", "fc0f2d45e2218ea24bce5045f58a389aed16dc23", ("model_artifacts/tableformer/accurate",)),
+)
+# LocalModels looks for <model cache>/<repo name>/download-provenance.json.
+RETRIEVAL_MODELS = (
+    ("intfloat/multilingual-e5-small", "614241f622f53c4eeff9890bdc4f31cfecc418b3"),
+    ("cross-encoder/mmarco-mMiniLMv2-L12-H384-v1", "1427fd652930e4ba29e8149678df786c240d8825"),
+)
+
+
+def fetch_project_models(with_retrieval=False, model_cache=None):
+    """Download pinned models into the folders the pipeline reads; no symlinks are used."""
+    results = []
+    for repo, revision, prefixes in DOCLING_MODELS:
+        results.append({"repo": repo, "revision": revision,
+                        "path": fetch(repo, DOCLING_DIR/repo.replace("/", "--"), revision, prefixes)})
+    if with_retrieval:
+        cache = Path(model_cache) if model_cache else PROJECT_ROOT/"data/models"
+        for repo, revision in RETRIEVAL_MODELS:
+            results.append({"repo": repo, "revision": revision,
+                            "path": fetch(repo, cache/repo.split("/")[-1], revision)})
+    return results
