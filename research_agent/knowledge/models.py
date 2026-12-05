@@ -3,6 +3,7 @@ from pathlib import Path
 from urllib.parse import quote
 import hashlib
 import os
+import shutil
 import requests
 import threading
 import time
@@ -88,6 +89,13 @@ def range_download(url, path, length, content_sha256=None):
             output.write((parts/f"{start:012d}.chunk").read_bytes())
 
 
+def _drop_segments(path):
+    """Remove range-download segments once the final file has passed the official hash check."""
+    segments = path.with_suffix(path.suffix+".part").with_name(path.name+".part.segments")
+    if segments.is_dir():
+        shutil.rmtree(segments, ignore_errors=True)
+
+
 def fetch(repo, destination, revision_name="main", prefixes=()):
     from filelock import FileLock
     Path(destination).mkdir(parents=True, exist_ok=True)
@@ -123,6 +131,7 @@ def _fetch(repo, destination, revision_name="main", prefixes=()):
             return False
         if path.exists() and verified(path.read_bytes()):
             records.append({"file": name, "bytes": path.stat().st_size, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
+            _drop_segments(path)
             continue
         path.parent.mkdir(parents=True, exist_ok=True)
         # Public CDN may cache main while a commit-specific large-file URL stalls.
@@ -150,6 +159,7 @@ def _fetch(repo, destination, revision_name="main", prefixes=()):
             raise ValueError("Official model object hash mismatch")
         temporary.replace(path)
         records.append({"file": name, "bytes": path.stat().st_size, "sha256": digest.hexdigest()})
+        _drop_segments(path)
     write(destination/"download-provenance.json", {"repo": repo, "revision": revision, "files": records})
     return str(destination)
 

@@ -78,3 +78,31 @@ class ProjectModelLayoutTests(unittest.TestCase):
         with patch.object(models, "fetch", side_effect=lambda *a, **k: "x") as fetch:
             models.fetch_project_models()
         self.assertEqual(fetch.call_count, 2)
+
+
+class SegmentCleanupTests(unittest.TestCase):
+    def test_segments_removed_after_verified_download_and_on_rerun(self):
+        import hashlib
+        from research_agent.knowledge import models
+        data = b"w" * (9*1024*1024)  # above the 8 MiB threshold that uses range_download
+        info = {"sha": "a"*40, "siblings": [{"rfilename": "model.safetensors", "size": len(data),
+                                             "lfs": {"sha256": hashlib.sha256(data).hexdigest()}}]}
+        class Api:
+            def raise_for_status(self): pass
+            def json(self): return info
+        def fake_range(url, path, length, sha256=None):
+            segments = Path(path).with_name(Path(path).name+".segments")
+            segments.mkdir(parents=True, exist_ok=True)
+            (segments/"000000000000.chunk").write_bytes(data[:10])
+            Path(path).write_bytes(data)
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(models.requests, "get", return_value=Api()), \
+                patch.object(models, "range_download", side_effect=fake_range):
+            destination = Path(folder)/"model"
+            models.fetch("org/model", destination)
+            segments = destination/"model.safetensors.part.segments"
+            self.assertEqual((destination/"model.safetensors").read_bytes(), data)
+            self.assertFalse(segments.exists())
+            segments.mkdir()  # stale leftovers from an older downloader
+            models.fetch("org/model", destination)
+            self.assertFalse(segments.exists())
