@@ -91,12 +91,15 @@ PDF 保存在 `data/files/`。运行生成的 `outputs/<run_id>/state.json` 可�
 ### 6. 建索引并检索
 
 ```powershell
-.\.venv\Scripts\python.exe -m research_agent.rag index outputs\index.sqlite3 outputs\batch1\documents\<文档ID>\candidate --experimental --model-cache data\models
-.\.venv\Scripts\python.exe -m research_agent.rag search outputs\index.sqlite3 "深信服 目标价" --mode hybrid --model-cache data\models
+.\.venv\Scripts\python.exe -m research_agent.rag index outputs\index.sqlite3 outputs\batch1\documents\<文档ID>\candidate --experimental --grounded-regions --model-cache data\models
+.\.venv\Scripts\python.exe -m research_agent.rag search outputs\index.sqlite3 "Sangfor price target" --mode hybrid --typed-delivery --model-cache data\models
 ```
 
 - 可以一次传入多个 candidate 目录。索引路径必须是新文件，重建时换一个文件名。
 - `--experimental`：未经人工审查的证据包必须加这个参数才能建索引，这是有意设置的验收关口。
+- `--grounded-regions`：为封面表（按行还原"字段 + 数值 + 列标题"）和组合图另建检索入口，命中后仍返回原表、原图。实测查询 "Sangfor price target" 时，不加此参数，含目标价数值 Rmb165.00 的封面表不在前 8；加上后排第 2。
+- `--typed-delivery`：交付证据时按图表和正文分流，与最近一轮评测的配置一致。
+- 研报多为英文，直接检索时用英文关键词效果更好；问答流程中由 GPT 在 plan 阶段改写查询。
 - 不需要向量时，建索引加 `--lexical-only`，检索用默认的 `--mode lexical`，都不需要模型。
 
 ### 7. 问答（GPT 对话协作）
@@ -105,7 +108,7 @@ PDF 保存在 `data/files/`。运行生成的 `outputs/<run_id>/state.json` 可�
 
 ```powershell
 # 启动；运行目录必须是新目录
-.\.venv\Scripts\python.exe -m research_agent.rag start outputs\runs\q1 outputs\index.sqlite3 "深信服的目标价是多少？" --mode hybrid --model-cache data\models
+.\.venv\Scripts\python.exe -m research_agent.rag start outputs\runs\q1 outputs\index.sqlite3 "深信服的目标价是多少？" --mode hybrid --typed-delivery --model-cache data\models
 # 查看当前任务：输出任务文件路径、task_sha256 和结果模板
 .\.venv\Scripts\python.exe -m research_agent.rag pending outputs\runs\q1
 # 把 GPT 的结果填进模板，保存为 response.json，然后导入并继续
@@ -115,7 +118,7 @@ PDF 保存在 `data/files/`。运行生成的 `outputs/<run_id>/state.json` 可�
 
 - 重复 `pending → import → resume`，直到状态不再是 `waiting_for_GPT`。顺序为 plan → assess（证据不足时最多补查 2 轮）→ answer → review（不通过时最多修订 2 次）。
 - 最终状态 `completed_model_review` 表示通过了模型复核，**不等于人工验收**。
-- `start` 可选的增强参数：`--typed-delivery`（图表与正文分流交付）、`--first-pass-planning`（首轮查询拆分指导）、`--evidence-completion`（比较题按报告补齐证据）。
+- `start` 另有两个可选参数：`--first-pass-planning`（首轮查询拆分指导）、`--evidence-completion`（比较题按报告补齐证据）。
 
 #### GPT 结果文件格式
 
