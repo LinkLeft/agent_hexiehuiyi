@@ -21,6 +21,11 @@ def main():
     build.add_argument("manifest"); build.add_argument("output"); build.add_argument("--as-of", required=True)
     build.add_argument("--parser", choices=["native", "docling"], default="docling")
     build.add_argument("--metadata", help="按 document_id 索引的日期/公司来源信息 JSON")
+    build.add_argument("--no-summary", action="store_true", help="不生成报告开头的核心观点块（默认生成，需要对话 GPT 完成任务）")
+    build.add_argument("--keep-sidebar", action="store_true", help="保留摩根士丹利模板第 1 页右栏（默认只留分析师姓名、邮箱、电话）")
+    p = sub.add_parser("summary-tasks", help="列出等待 GPT 撰写核心观点的报告及结果模板"); p.add_argument("output")
+    p = sub.add_parser("summary-import", help="导入 GPT 写好的核心观点结果，之后执行 resume")
+    p.add_argument("document"); p.add_argument("response")
     for name in ("resume", "report", "annotate", "tasks"):
         p = sub.add_parser(name); p.add_argument("output")
     p = sub.add_parser("review"); p.add_argument("document"); p.add_argument("response")
@@ -48,7 +53,16 @@ def main():
         result = {m: importlib.util.find_spec(m) is not None for m in ("zstandard", "docling", "rapidocr_onnxruntime", "sentence_transformers", "jieba")}
     elif c == "build":
         root = Path(__file__).resolve().parents[2]
-        result = run_batch(initialize(root, args.manifest, args.output, args.as_of, args.parser, read(args.metadata) if args.metadata else None))
+        from .layout import MS_SIDEBAR_RULE
+        result = run_batch(initialize(root, args.manifest, args.output, args.as_of, args.parser,
+                                      read(args.metadata) if args.metadata else None, summary=not args.no_summary,
+                                      layout_rules=() if args.keep_sidebar else (MS_SIDEBAR_RULE,)))
+    elif c == "summary-tasks":
+        from .summary import pending_summaries
+        result = pending_summaries(args.output)
+    elif c == "summary-import":
+        from .summary import import_summary
+        result = import_summary(args.document, args.response)
     elif c == "resume": result = run_batch(args.output)
     elif c == "report": result = report(args.output)
     elif c == "annotate": result = annotation_tasks(args.output)
@@ -66,7 +80,12 @@ def main():
             write(Path(args.document)/"status.json", {"status": "completed", "migration": True})
             result = {"imported": True, "status": "completed", "actual_reclaimed_bytes": 0}
     elif c == "revise": result = revise_document(args.document, args.destination, read(args.corrections))
-    elif c == "read": result = read_blocks(args.package, args.blocks, args.principal)
+    elif c == "read":
+        result = read_blocks(args.package, args.blocks, args.principal)
+        if args.blocks is None:
+            from .store import read_summary
+            summary = read_summary(args.package, args.principal)
+            result = ([summary] if summary else []) + result
     elif c == "read-evidence": result = read_evidence(args.package, args.blocks, args.principal)
     elif c == "bind-quote":
         from .evidence_binding import resolve_quote

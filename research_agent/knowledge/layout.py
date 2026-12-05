@@ -99,10 +99,11 @@ def reconcile_docling(page, suggestions):
     blocks = overlays
     for i, item in enumerate(suggestions):
         box = fitz.Rect(item["bbox"]) & bounds
-        if box.is_empty:
+        if box.is_empty and not item.get("excluded_by"):
             continue
         kind = {"pictures": "image", "tables": "table", "texts": "text"}[item["kind"]]
         blocks.append({"block_id": f'p{page["page"]:04d}-d{i:04d}', "page": page["page"], "bbox": list(box),
+                       **({"excluded_by": item["excluded_by"]} if item.get("excluded_by") else {}),
                        "kind": kind, "role": item.get("label") or ("figure" if kind != "text" else "paragraph"),
                        "text": "", "model_text": item.get("text", ""), "atom_ids": [], "primitive_ids": [],
                        "proposal_bbox": list(box),
@@ -168,7 +169,8 @@ def reconcile_docling(page, suggestions):
             b["kind"] = "unknown"
             b["extraction"] = "native_encoding_uncertain"
             b["review_status"] = "needs_review"
-    blocks = [b for b in blocks if b["text"].strip() or b.get("primitive_ids") or b["kind"] != "text"]
+    blocks = [b for b in blocks if not b.get("excluded_by")
+              and (b["text"].strip() or b.get("primitive_ids") or b["kind"] != "text")]
     page["blocks"] = blocks
     page["reading_order"] = reading_order(blocks, page["width"])
     for b in blocks:
@@ -303,15 +305,148 @@ def ocr_region(path):
             "verified": False, "timing": timing}
 
 
-def extract(source, work, number, source_hash, docling=None):
+MS_SIDEBAR_RULE = "ms_first_page_sidebar"
+EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+PHONE = re.compile(r"^\+\d[\d\s().-]{6,}\d$")
+
+
+def _center_x(bbox):
+    return (bbox[0]+bbox[2])/2
+
+
+def ms_sidebar_boundary(page):
+    """x of the vertical rule that opens the first-page sidebar of Morgan Stanley reports.
+
+    The template puts analyst contacts, survey notices, ratings, estimates and
+    exhibits right of a tall rule near x=374pt on page 1 only. Require both the
+    rule and a morganstanley.com contact right of it, so other layouts are untouched.
+    """
+    if page.get("page") != 1:
+        return None
+    rules = [p["bbox"] for p in page["primitives"] if p["kind"] == "vector"
+             and p["bbox"][2]-p["bbox"][0] < 2 and p["bbox"][3]-p["bbox"][1] > 200 and 360 <= p["bbox"][0] <= 390]
+    if not rules:
+        return None
+    x = min(r[0] for r in rules)
+    if not any(a["bbox"][0] >= x and "@morganstanley.com" in a["text"].lower() for a in page["atoms"]):
+        return None
+    return x
+
+
+def _native_text(atom_ids, atoms):
+    """Rebuild block text the way extract_page does: spans joined per line, lines by newline."""
+    lines = {}
+    for key in atom_ids:
+        line = key.rsplit("-", 1)[0]
+        lines.setdefault(line, []).append(atoms[key]["text"])
+    return "\n".join("".join(parts) for parts in lines.values())
+
+
+def drop_ms_sidebar(page):
+    """Drop the first-page sidebar except analyst names, e-mails and phone numbers.
+
+    Dropped atoms and graphics leave the page entirely (no blocks, no index
+    entries); the returned exclusion records their geometry and a digest so the
+    omission stays auditable and page renders can mask the same area.
+    """
+    x = ms_sidebar_boundary(page)
+    if x is None:
+        return page, None
+    page = copy.deepcopy(page)
+    side = [a for a in page["atoms"] if _center_x(a["bbox"]) >= x-1]
+    emails = [a for a in side if EMAIL.search(a["text"])]
+    keep = {a["id"] for a in emails}
+    for a in side:
+        # Phone numbers sit on the same baseline as their analyst's e-mail.
+        if PHONE.match(a["text"].strip()) and any(abs(a["bbox"][1]-e["bbox"][1]) <= 2 for e in emails):
+            keep.add(a["id"])
+    for e in emails:
+        # The name is the nearest larger-type line above the e-mail in the same column.
+        names = [a for a in side if a["text"].strip() and a.get("size", 0) >= 8 and not EMAIL.search(a["text"])
+                 and abs(a["bbox"][0]-e["bbox"][0]) <= 6 and 0 < e["bbox"][1]-a["bbox"][1] <= 30]
+        if names:
+            keep.add(max(names, key=lambda a: a["bbox"][1])["id"])
+    dropped_atoms = {a["id"] for a in side} - keep
+    dropped_primitives = {p["id"] for p in page["primitives"] if _center_x(p["bbox"]) >= x-1}
+    dropped_text = "\n".join(a["text"] for a in page["atoms"] if a["id"] in dropped_atoms)
+    page["atoms"] = [a for a in page["atoms"] if a["id"] not in dropped_atoms]
+    page["primitives"] = [p for p in page["primitives"] if p["id"] not in dropped_primitives]
+    page["decorations"] = [p for p in page["decorations"] if p["id"] not in dropped_primitives]
+    atoms = {a["id"]: a for a in page["atoms"]}
+    blocks = []
+    for b in page["blocks"]:
+        before = list(b.get("atom_ids", []))
+        b["atom_ids"] = [k for k in before if k in atoms and k not in keep]
+        b["primitive_ids"] = [k for k in b.get("primitive_ids", []) if k not in dropped_primitives]
+        if b["atom_ids"] != before:
+            b["text"] = _native_text(b["atom_ids"], atoms)
+        if any(atoms[k]["text"].strip() for k in b["atom_ids"]) or b["primitive_ids"]:
+            blocks.append(b)
+    kept = sorted((atoms[k] for k in keep), key=lambda a: (round(a["bbox"][1]), a["bbox"][0]))
+    contacts = None
+    if kept:
+        box = fitz.Rect(kept[0]["bbox"])
+        for a in kept[1:]:
+            box |= fitz.Rect(a["bbox"])
+        rows = {}
+        for a in kept:
+            rows.setdefault(round(a["bbox"][1]), []).append(a["text"].strip())
+        contacts = {"block_id": f'p{page["page"]:04d}-analysts', "page": page["page"], "kind": "text",
+                    "role": "analyst_contacts", "bbox": list(box), "atom_ids": [a["id"] for a in kept],
+                    "primitive_ids": [], "text": "\n".join(" ".join(r) for r in rows.values()),
+                    "related_ids": [], "extraction": "native_analyst_contacts", "source_hash": page.get("source_hash"),
+                    "version": 1, "repair_count": 0, "review_status": "needs_review"}
+        blocks.append(contacts)
+    page["blocks"] = blocks
+    page["reading_order"] = reading_order(blocks, page["width"])
+    for b in blocks:
+        b["order"] = page["reading_order"].index(b["block_id"])
+    exclusion = {"rule": MS_SIDEBAR_RULE+"/1", "page": page["page"],
+                 "region": [x-1, 0, page["width"], page["height"]],
+                 "kept_regions": [a["bbox"] for a in kept],
+                 "kept_text": contacts["text"] if contacts else "",
+                 "dropped_atoms": len(dropped_atoms), "dropped_primitives": len(dropped_primitives),
+                 "dropped_text_sha256": sha(dropped_text.encode("utf-8")),
+                 "reason": "Template sidebar is not retained; only analyst names, e-mails and phones are kept."}
+    return page, exclusion
+
+
+def _mask_sidebar_suggestions(suggestions, exclusion):
+    """Blank model regions in the sidebar but keep list positions, so block IDs elsewhere stay stable."""
+    x = exclusion["region"][0]
+    return [dict(s, bbox=[0, 0, 0, 0], excluded_by=exclusion["rule"]) if _center_x(s["bbox"]) >= x else s
+            for s in suggestions]
+
+
+def extract(source, work, number, source_hash, docling=None, layout_rules=()):
     Path(work).mkdir(parents=True, exist_ok=True)
     page = extract_page(source, work, number, source_hash)
+    exclusion = None
+    if MS_SIDEBAR_RULE in layout_rules:
+        page, exclusion = drop_ms_sidebar(page)
     suggestions = docling_regions(docling or {}, number, page["height"])
+    if exclusion:
+        suggestions = _mask_sidebar_suggestions(suggestions, exclusion)
     if docling:
+        held = next((b for b in page["blocks"] if b.get("role") == "analyst_contacts"), None) if exclusion else None
+        held_atoms = []
+        if held:
+            ids = set(held["atom_ids"])
+            held_atoms = [a for a in page["atoms"] if a["id"] in ids]
+            page["atoms"] = [a for a in page["atoms"] if a["id"] not in ids]
+            page["blocks"] = [b for b in page["blocks"] if b is not held]
         page = reconcile_docling(page, suggestions)
+        if held:
+            page["atoms"] += held_atoms
+            page["blocks"].append(held)
+            page["reading_order"] = reading_order(page["blocks"], page["width"])
+            for b in page["blocks"]:
+                b["order"] = page["reading_order"].index(b["block_id"])
     page = group_page(page, suggestions)
     page["coverage_issues"] = coverage(page)
     page["docling_items"] = suggestions
+    if exclusion:
+        page["layout_exclusions"] = [exclusion]
     # reconcile_docling already emits one candidate for each model text region.
     # Appending model text again on a whitespace mismatch duplicated native prose
     # and could put an unverified OCR reading beside a correct native number.

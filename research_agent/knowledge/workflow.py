@@ -25,7 +25,7 @@ class State(TypedDict, total=False):
     task_id: str
 
 
-def initialize(root, manifest, output, as_of, parser="native", metadata=None):
+def initialize(root, manifest, output, as_of, parser="native", metadata=None, *, summary=False, layout_rules=()):
     root, output = Path(root), Path(output).resolve()
     inputs = read(manifest)
     metadata = metadata or {}
@@ -57,6 +57,10 @@ def initialize(root, manifest, output, as_of, parser="native", metadata=None):
                "date_source": "input_published_at" if row.get("published_at") else "ingestion_fallback",
                "source_post_time": row.get("source_date"), "acl": ["local-owner"],
                **overrides, "folder": str(folder)}
+        if layout_rules:
+            job["layout_rules"] = sorted(layout_rules)
+        if summary:
+            job["summary"] = True
         if (folder/"job.json").exists():
             if read(folder/"job.json") != job:
                 raise ValueError("Run configuration changed; use a new output directory")
@@ -102,7 +106,7 @@ def build_graph(saver):
         pagepath = folder/"layout"/f"{number:04d}.json"
         if not pagepath.exists():
             model = read(folder/"work/docling.json") if job["parser"] == "docling" else None
-            page = extract(job["source_path"], folder/"work", number, job["source_hash"], model)
+            page = extract(job["source_path"], folder/"work", number, job["source_hash"], model, job.get("layout_rules", ()))
             corrections = folder/"group-corrections.json"
             if corrections.exists():
                 payload = read(corrections)
@@ -116,10 +120,11 @@ def build_graph(saver):
         job = read(state["job"])
         folder = Path(job["folder"])
         package = folder/"candidate"
-        pages, figures, issues = [], [], []
+        pages, figures, issues, exclusions = [], [], [], []
         for path in sorted((folder/"layout").glob("*.json")):
             page = read(path)
             issues.extend(page["coverage_issues"])
+            exclusions.extend(page.get("layout_exclusions", []))
             compact = []
             def convert(block):
                 fingerprint = sha({"block": block, "source": job["source_hash"], "pipeline": "ai-package-v2"})
@@ -169,22 +174,42 @@ def build_graph(saver):
                     "source_post_time": job.get("source_post_time"), "parser": job["parser"],
                     "resource_route": resource_audit["route"], "page_context": resource_audit["page_context"],
                     "cross_page_owners": cross_page}
+        if exclusions:
+            # Rule-based template exclusions with geometry; page renders mask them.
+            manifest["layout_exclusions"] = exclusions
         write(package/"manifest.json", manifest)
         blocks = read_blocks(package)
         # Check round trips and ensure every original block has one stable identity.
         ids = [b["block_id"] for b in blocks]
         if len(ids) != len(set(ids)):
             issues.append({"code": "duplicate_block_id"})
-        task = {"kind": "review_document", "source_hash": job["source_hash"],
-                "package_hash": package_hash(package), "figure_ids": figures,
-                "required_checks": ["all_content_covered", "key_data_exact", "figures_complete", "ocr_verified", "source_mapping_correct", "full_page_fallback_readable"],
-                "reviewer": "", "checks": {}, "reviewed_figures": [], "issues": [],
-                "ai_reading": {"total": 0, "correct": 0, "original_correct": 0, "critical_errors": None, "figure_regressions": None}}
-        task["task_id"] = sha(task)
-        write(folder/"review-task.json", task)
+        task = write_review_task(folder, job, figures)
         write(folder/"automatic-checks.json", {"issues": issues, "block_roundtrip": True,
                                               "quality_accepted": False, "block_count": len(ids)})
         return {"status": "needs_review", "task_id": task["task_id"]}
+
+    def summary_node(state):
+        job = read(state["job"])
+        if not job.get("summary"):
+            return {}
+        from .summary import apply_summary, summary_task, validate_summary_response
+        folder = Path(job["folder"])
+        package = folder/"candidate"
+        manifest = read(package/"manifest.json")
+        applied = manifest.get("summary", {}).get("task_id")
+        if applied and (folder/"summary-task.json").exists() and read(folder/"summary-task.json")["task_id"] == applied:
+            return {}  # Re-execution after the summary was already written.
+        task = summary_task(folder, job)
+        response_path = folder/"summary-response.json"
+        if not response_path.exists():
+            interrupt({"kind": "summary", "task_id": task["task_id"], "task_path": str(folder/"summary-task.json")})
+        if not response_path.exists():
+            raise ValueError("Import the summary response before resume")
+        response = read(response_path)
+        validate_summary_response(folder, task, response)
+        apply_summary(folder, task, response)
+        review = write_review_task(folder, job, read(package/"manifest.json")["figure_ids"])
+        return {"status": "needs_review", "task_id": review["task_id"]}
 
     def review_node(state):
         job = read(state["job"])
@@ -202,14 +227,27 @@ def build_graph(saver):
         return {"status": "completed"}
 
     graph = StateGraph(State)
-    for name, fn in (("prepare", prepare), ("page", page_node), ("pack", pack), ("review", review_node)):
+    for name, fn in (("prepare", prepare), ("page", page_node), ("pack", pack), ("summary", summary_node), ("review", review_node)):
         graph.add_node(name, fn)
     graph.add_edge(START, "prepare")
     graph.add_edge("prepare", "page")
     graph.add_conditional_edges("page", lambda s: "page" if s["cursor"] < s["page_count"] else "pack")
-    graph.add_edge("pack", "review")
+    graph.add_edge("pack", "summary")
+    graph.add_edge("summary", "review")
     graph.add_edge("review", END)
     return graph.compile(checkpointer=saver)
+
+
+def write_review_task(folder, job, figures):
+    package = Path(folder)/"candidate"
+    task = {"kind": "review_document", "source_hash": job["source_hash"],
+            "package_hash": package_hash(package), "figure_ids": figures,
+            "required_checks": ["all_content_covered", "key_data_exact", "figures_complete", "ocr_verified", "source_mapping_correct", "full_page_fallback_readable"],
+            "reviewer": "", "checks": {}, "reviewed_figures": [], "issues": [],
+            "ai_reading": {"total": 0, "correct": 0, "original_correct": 0, "critical_errors": None, "figure_regressions": None}}
+    task["task_id"] = sha(task)
+    write(Path(folder)/"review-task.json", task)
+    return task
 
 
 def package_hash(package):
@@ -244,6 +282,11 @@ def validate_review(folder, result):
         raise ValueError("AI reading gate failed: " + ", ".join(metrics["failures"]))
 
 
+def pending_response(snapshot):
+    kind = snapshot.interrupts[0].value.get("kind")
+    return "summary-response.json" if kind == "summary" else "review-response.json"
+
+
 def run_document(jobpath):
     job = read(jobpath)
     folder = Path(job["folder"])
@@ -260,12 +303,16 @@ def run_document(jobpath):
         with SqliteSaver.from_conn_string(str(folder/"workflow.sqlite3")) as saver:
             graph = build_graph(saver)
             snap = graph.get_state(config)
-            if snap.interrupts and not (folder/"review-response.json").exists():
+            if snap.interrupts and not (folder/pending_response(snap)).exists():
                 state = snap.values
             else:
                 initial = Command(resume=True) if snap.interrupts else (None if snap.values else {"job": jobpath})
                 state = graph.invoke(initial, config)
-            result = {"document_id": job["document_id"], "status": state.get("status"), "pages": state.get("cursor", 0)}
+            latest = graph.get_state(config)
+            status = state.get("status")
+            if latest.interrupts and pending_response(latest) == "summary-response.json":
+                status = "waiting_for_summary"
+            result = {"document_id": job["document_id"], "status": status, "pages": state.get("cursor", 0)}
     except Exception as exc:
         import traceback
         (folder/"error.log").write_text(traceback.format_exc(), encoding="utf-8")
@@ -354,6 +401,9 @@ def migrate(package, destination, proposal, as_of):
                 shutil.copyfile(package/asset["path"], target)
         updated["pages"].append({**p, "object": put_blocks(destination, retained), "block_ids": [b["block_id"] for b in retained]})
     updated["figure_ids"] = [x for x in manifest["figure_ids"] if x in keep]
+    if manifest.get("summary"):
+        from .summary import copy_summary_object
+        updated["summary"] = copy_summary_object(package, destination, manifest["summary"])
     write(destination/"manifest.json", updated)
     write(document/"job.json", {**job, "folder": str(document.resolve()), "as_of": as_of, "migration": True})
     write(document/"retention-proposal.json", proposal)

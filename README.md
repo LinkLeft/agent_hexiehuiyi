@@ -84,20 +84,50 @@ PDF 保存在 `data/files/`。运行生成的 `outputs/<run_id>/state.json` 可�
 ```
 
 - 默认用 Docling 解析（需要第 2 步的模型）；加 `--parser native` 则不使用模型，速度更快。
-- 每份 PDF 的证据包在 `outputs\batch1\documents\<文档ID>\candidate\`，体积汇总在 `outputs\batch1\report.json`。流程最后停在"等待审查"（`needs_review`）属正常，审查入口见 `knowledge review`。
+- **摩根士丹利模板的第 1 页右栏默认不保留**：以第 1 页 x≈374pt 的竖线为界，右栏只保留分析师的姓名、邮箱、电话，其余内容（职位、问卷邀请、评级、目标价、盈利预测表、右栏图表等）不分块、不进索引。丢弃的范围和数量记在清单的 `layout_exclusions` 中，整页图片读取时同一区域会被遮盖。只对同时有这条竖线和 morganstanley.com 联系人的第 1 页生效；加 `--keep-sidebar` 可保留右栏。
+- **每份报告开头会加一个"核心观点块"**，由对话中的 GPT 撰写（见下方"核心观点任务"）。入库会先停在"等待核心观点"（`waiting_for_summary`），导入结果并 `resume` 后进入"等待审查"（`needs_review`）。加 `--no-summary` 可跳过。
+- 每份 PDF 的证据包在 `outputs\batch1\documents\<文档ID>\candidate\`，体积汇总在 `outputs\batch1\report.json`。最后停在"等待审查"属正常，审查入口见 `knowledge review`。
 - 中断后执行 `knowledge resume outputs\batch1` 继续。
-- 查看证据包内容：`knowledge read <candidate 目录> --blocks <块ID>`；把图表块渲染成图片：`knowledge figure <candidate 目录> <块ID>`。
+- 查看证据包内容：`knowledge read <candidate 目录>`（核心观点块排在最前）或 `--blocks <块ID>`；把图表块渲染成图片：`knowledge figure <candidate 目录> <块ID>`。
+
+#### 核心观点任务
+
+```powershell
+# 列出等待撰写核心观点的报告：输出任务文件路径、task_sha256 和结果模板
+.\.venv\Scripts\python.exe -m research_agent.knowledge summary-tasks outputs\batch1
+# 把任务文件交给对话中的 GPT，把结果填进模板保存为 summary.json，然后导入并继续
+.\.venv\Scripts\python.exe -m research_agent.knowledge summary-import outputs\batch1\documents\<文档ID> summary.json
+.\.venv\Scripts\python.exe -m research_agent.knowledge resume outputs\batch1
+```
+
+任务文件里有报告全部正文块（含块编号）、撰写要求（`instructions`）和结果格式（`contract`）。结果外层格式与第 7 步相同，`result` 示例：
+
+```json
+{"core_views": [{"text": "最新进展对中国光模块公司偏正面，且多数担忧自 8 月以来已反映在股价中。",
+                 "source_block_ids": ["p0001-d0007", "p0001-d0009"]}],
+ "argument_logic": [{"text": "短期内难以找到或新建替代产能，美国供应商也可能在美国境外建厂。", "source_block_ids": ["p0001-d0009"]}],
+ "key_evidence": [{"text": "11 月 11 日中际旭创、天孚通信、光迅科技等重估 10–17%。", "type": "data",
+                   "quote": "saw a 10-17% re-rating on November 11", "source_block_ids": ["p0001-d0008"]},
+                  {"text": "11 月 10 日路透报道，微软游说暂缓禁止进口中国产光模块。", "type": "event",
+                   "source_block_ids": ["p0001-d0007"]}]}
+```
+
+（示例取自"大摩-中国光模块"报告，块编号和摘录均已在真实证据包上校验通过。）
+
+- 三部分依次是：核心观点（1–5 条）、核心论证思路（1–8 条，按推理顺序）、关键论据（1–15 条，`type` 为 `data` / `event` / `other`）。每条不超过 800 字。
+- 每条都必须在 `source_block_ids` 里写出依据的原文块，块编号必须存在。`data` 类论据必须附 `quote`，且须能在所引的原文块里逐字找到；只有所引的块全是没有原生文字的图表时才可省略。
+- 核心观点块是 GPT 写的导读，**不是原文证据**：它不带页码，不能被绑定为引用，也不进入检索索引；问答时仍须引用原文块。
 
 ### 6. 建索引并检索
 
 ```powershell
 .\.venv\Scripts\python.exe -m research_agent.rag index outputs\index.sqlite3 outputs\batch1\documents\<文档ID>\candidate --experimental --grounded-regions --model-cache data\models
-.\.venv\Scripts\python.exe -m research_agent.rag search outputs\index.sqlite3 "Sangfor price target" --mode hybrid --typed-delivery --model-cache data\models
+.\.venv\Scripts\python.exe -m research_agent.rag search outputs\index.sqlite3 "Sangfor cloud business growth drivers" --mode hybrid --typed-delivery --model-cache data\models
 ```
 
 - 可以一次传入多个 candidate 目录。索引路径必须是新文件，重建时换一个文件名。
 - `--experimental`：未经人工审查的证据包必须加这个参数才能建索引，这是有意设置的验收关口。
-- `--grounded-regions`：为封面表（按行还原"字段 + 数值 + 列标题"）和组合图另建检索入口，命中后仍返回原表、原图。实测查询 "Sangfor price target" 时，不加此参数，含目标价数值 Rmb165.00 的封面表不在前 8；加上后排第 2。
+- `--grounded-regions`：为封面表（按行还原"字段 + 数值 + 列标题"）和组合图另建检索入口，命中后仍返回原表、原图。注意：摩根士丹利模板第 1 页右栏的评级、目标价表默认已在第 5 步丢弃；若需要检索这类数据，入库时加 `--keep-sidebar`。
 - `--typed-delivery`：交付证据时按图表和正文分流，与最近一轮评测的配置一致。
 - 研报多为英文，直接检索时用英文关键词效果更好；问答流程中由 GPT 在 plan 阶段改写查询。
 - 不需要向量时，建索引加 `--lexical-only`，检索用默认的 `--mode lexical`，都不需要模型。
@@ -108,7 +138,7 @@ PDF 保存在 `data/files/`。运行生成的 `outputs/<run_id>/state.json` 可�
 
 ```powershell
 # 启动；运行目录必须是新目录
-.\.venv\Scripts\python.exe -m research_agent.rag start outputs\runs\q1 outputs\index.sqlite3 "深信服的目标价是多少？" --mode hybrid --typed-delivery --model-cache data\models
+.\.venv\Scripts\python.exe -m research_agent.rag start outputs\runs\q1 outputs\index.sqlite3 "深信服云业务高增长的驱动因素有哪些？" --mode hybrid --typed-delivery --model-cache data\models
 # 查看当前任务：输出任务文件路径、task_sha256 和结果模板
 .\.venv\Scripts\python.exe -m research_agent.rag pending outputs\runs\q1
 # 把 GPT 的结果填进模板，保存为 response.json，然后导入并继续
@@ -143,10 +173,10 @@ PDF 保存在 `data/files/`。运行生成的 `outputs/<run_id>/state.json` 可�
 **plan（规划）**
 
 ```json
-{"task_type": "fact",
- "subquestions": [{"id": "pt", "query": "Sangfor price target", "filters": {},
-                   "required": ["目标价及其币种"], "quota": 2}],
- "explanation": "单一事实查询"}
+{"task_type": "explanation",
+ "subquestions": [{"id": "drivers", "query": "Sangfor cloud business growth drivers", "filters": {},
+                   "required": ["云业务增长的驱动因素"], "quota": 2}],
+ "explanation": "单一报告的观点解释"}
 ```
 
 `task_type` 为 `fact` / `explanation` / `comparison` / `change` / `abstention`；1–4 个子查询，`quota` 合计不超过 8；子查询可选 `evidence_type`（`visual` 或 `text`）；`filters` 可用 `document_ids`、`entities`、`sources`、`kinds`、`published_from`、`published_to` 等。
@@ -155,8 +185,8 @@ PDF 保存在 `data/files/`。运行生成的 `outputs/<run_id>/state.json` 可�
 
 ```json
 {"sufficient": true,
- "requirements": [{"subquestion_id": "pt", "requirement": "目标价及其币种", "status": "supported",
-                   "evidence_ids": ["<文档ID>:<块ID>"], "explanation": "该块给出了目标价和币种"}]}
+ "requirements": [{"subquestion_id": "drivers", "requirement": "云业务增长的驱动因素", "status": "supported",
+                   "evidence_ids": ["<文档ID>:<块ID>"], "explanation": "该块列出了三个驱动因素"}]}
 ```
 
 每条 `required` 恰好判定一次，`status` 为 `supported` / `missing` / `conflicting`。`evidence_ids` 只能取自任务 `payload.available_evidence_ids`。若 `sufficient` 为 false 且补查未满 2 轮，必须附 `followup_plan`（格式同 plan）。
@@ -177,7 +207,7 @@ PDF 保存在 `data/files/`。运行生成的 `outputs/<run_id>/state.json` 可�
    "qualifiers": [],
    "inferences": [],
    "formula_consistency": {"applicable": false, "status": "not_applicable", "source_refs": [], "explanation": "无公式"},
-   "unit_check": {"status": "explicit", "source_refs": ["<binding 中的 reference.reference_id>"], "explanation": "原文写明币种"},
+   "unit_check": {"status": "not_applicable", "source_refs": [], "explanation": "不涉及数值单位"},
    "self_check_completed": true}}
 ```
 
@@ -201,6 +231,7 @@ PDF 保存在 `data/files/`。运行生成的 `outputs/<run_id>/state.json` 可�
 - **跳过第 2 步、由程序自动下载模型时报 401 或 WinError 1314**：401 是本机存有已过期的 HuggingFace 登录令牌（删除 `%USERPROFILE%\.cache\huggingface\token` 或重新登录）；1314 是无权创建符号链接。两种情况都执行第 2 步即可解决。
 - **`rag index` 报 `Candidate packages require explicit experimental mode`**：加 `--experimental`，见第 6 步。
 - **`fetch` 报"未配置来源群组 ID"**：见第 4 步方式 B。
+- **入库停在 `waiting_for_summary`**：这是在等核心观点，见第 5 步"核心观点任务"；不需要时入库加 `--no-summary`。
 
 ---
 

@@ -57,6 +57,9 @@ def recompress_package(source, destination, level=19):
     output=copy.deepcopy(manifest)
     if output.get('page_context'):
         output['page_context']['asset']=replace_asset(output['page_context']['asset'])
+    if output.get('summary'):
+        from .summary import copy_summary_object
+        output['summary']=copy_summary_object(source,destination,output['summary'])
     indexed={b['block_id']:b for b in updated}
     for page in output['pages']:
         rows=[indexed[key] for key in page['block_ids']]

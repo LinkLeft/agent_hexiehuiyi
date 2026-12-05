@@ -6,6 +6,9 @@ from pathlib import Path
 
 import zstandard as zstd
 
+# Report summary written by the dialogue GPT; stored ahead of the page blocks.
+SUMMARY_ID = "doc-summary"
+
 
 def encoded(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -169,6 +172,43 @@ def read_blocks(package, block_ids=None, principal="local-owner"):
     return result
 
 
+def read_summary(package, principal="local-owner"):
+    """The report summary block, or None. It is a reading guide and carries no citable reference."""
+    blocks = read_blocks(package, [SUMMARY_ID], principal)
+    return blocks[0] if blocks and blocks[0].get("status") != "not_found" else None
+
+
+def layout_masks(manifest, page_number, clip):
+    """Template exclusions (e.g. a report sidebar) that intersect a rendered clip of one page."""
+    import fitz
+    clip = fitz.Rect(clip)
+    return [e for e in manifest.get("layout_exclusions", [])
+            if e.get("page") == page_number and not (fitz.Rect(e["region"]) & clip).is_empty]
+
+
+def apply_layout_masks(image, masks, clip, scale):
+    """White out excluded regions in a rendered clip while restoring the kept sub-regions."""
+    import fitz
+    from PIL import ImageDraw
+    clip = fitz.Rect(clip)
+    def pixels(r):
+        return (round((r.x0-clip.x0)*scale), round((r.y0-clip.y0)*scale),
+                round((r.x1-clip.x0)*scale), round((r.y1-clip.y0)*scale))
+    original = image.copy()
+    draw = ImageDraw.Draw(image)
+    for mask in masks:
+        area = fitz.Rect(mask["region"]) & clip
+        if area.is_empty:
+            continue
+        draw.rectangle(pixels(area), fill="white")
+        for kept in mask.get("kept_regions", []):
+            box = (fitz.Rect(kept) + (-1, -1, 1, 1)) & clip
+            if not box.is_empty:
+                box = pixels(box)
+                image.paste(original.crop(box), box[:2])
+    return image
+
+
 def page_context_block(manifest, page_number):
     """Explicit, citable full-page view; never included in ordinary block scans."""
     context=manifest.get('page_context')
@@ -216,6 +256,8 @@ def _read_blocks(manifest, block_ids, load_page):
             load_ids.update(frontier)
     removed = {v["block_id"]: v for v in manifest.get("omissions", [])}
     output = virtual
+    if wanted is not None and SUMMARY_ID in wanted and manifest.get("summary"):
+        output = load_page(manifest["summary"]["object"]) + output
     for page in manifest["pages"]:
         if load_ids is not None and not load_ids.intersection(page["block_ids"]):
             continue
@@ -353,7 +395,9 @@ def read_page_context(package, page_number, principal="local-owner", dpi=180):
     asset=context['asset'];raw=asset_bytes(package,asset)
     import fitz
     from ..conversion.extract import PDF_LOCK
-    key=sha({'asset':asset['sha256'],'page':page_number,'dpi':dpi,'bounds':pages[page_number]})
+    masks=layout_masks(manifest,page_number,pages[page_number]['bbox'])
+    key=sha({'asset':asset['sha256'],'page':page_number,'dpi':dpi,'bounds':pages[page_number]}
+            if not masks else {'asset':asset['sha256'],'page':page_number,'dpi':dpi,'bounds':pages[page_number],'masks':masks})
     path=Path(package).parent/'work/page-cache'/(key+'.png')
     path.parent.mkdir(parents=True,exist_ok=True)
     if not path.exists():
@@ -364,11 +408,18 @@ def read_page_context(package, page_number, principal="local-owner", dpi=180):
             page.set_rotation(0)
             if list(page.rect)!=pages[page_number]['bbox']:
                 raise ValueError('Page geometry differs from verified context')
-            page.get_pixmap(matrix=fitz.Matrix(dpi/72,dpi/72),alpha=False).save(path)
+            pix=page.get_pixmap(matrix=fitz.Matrix(dpi/72,dpi/72),alpha=False)
+            if masks:
+                import io
+                from PIL import Image
+                image=Image.open(io.BytesIO(pix.tobytes('png'))).convert('RGB')
+                apply_layout_masks(image,masks,pages[page_number]['bbox'],dpi/72).save(path)
+            else:
+                pix.save(path)
     return {'document_id':manifest['document_id'],'source_hash':manifest['source_hash'],
             'page':page_number,'path':str(path.absolute()),'dpi':dpi,
             'coordinate_space':'unrotated_pdf_points','original_rotation':pages[page_number]['rotation'],
-            'requires_vision':True,'full_page_pixels_verified':True,
+            'requires_vision':True,'full_page_pixels_verified':True,'masked_layout_exclusions':masks,
             'source_pdf_required_at_read_time':False,'status':'candidate_not_semantically_accepted'}
 
 
@@ -396,7 +447,12 @@ def read_figure(package, block_id, principal="local-owner", *, exact_region=Fals
     if path.suffix == ".pdf" or asset.get("format") == "native_pdf_regions":
         import fitz
         from ..conversion.extract import PDF_LOCK
-        preview = Path(package).parent/"work/figure-cache"/(sha(asset)+".png")
+        manifest = get_document_manifest(package)
+        masks = {i: layout_masks(manifest, r["page"], r["bbox"]) for i, r in enumerate(asset.get("regions", []))
+                 if asset.get("format") == "native_pdf_regions"}
+        masks = {i: m for i, m in masks.items() if m}
+        name = sha(asset) if not masks else sha({"asset": asset, "masks": masks})
+        preview = Path(package).parent/"work/figure-cache"/(name+".png")
         preview.parent.mkdir(parents=True, exist_ok=True)
         if not preview.exists():
             with PDF_LOCK, fitz.open(stream=raw, filetype="pdf") as pdf:
@@ -414,7 +470,11 @@ def read_figure(package, block_id, principal="local-owner", *, exact_region=Fals
                         if rect.is_empty or not page.rect.contains(rect):
                             raise ValueError("Figure region outside native container")
                         pix = page.get_pixmap(matrix=fitz.Matrix(2.5, 2.5), clip=rect, alpha=False)
-                        images.append(Image.open(io.BytesIO(pix.tobytes("png"))).convert("RGB"))
+                        image = Image.open(io.BytesIO(pix.tobytes("png"))).convert("RGB")
+                        index = len(images)
+                        if index in masks:
+                            image = apply_layout_masks(image, masks[index], rect, 2.5)
+                        images.append(image)
                     if len(images) == 1:
                         images[0].save(preview)
                     else:
