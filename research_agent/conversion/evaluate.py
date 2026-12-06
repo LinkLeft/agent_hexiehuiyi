@@ -115,12 +115,21 @@ def deterministic_checks(docdir):
             "deterministic_pass":not any(i["severity"]=="hard" for i in issues)}
 
 
+def launch_browser(playwright):
+    """Use installed Microsoft Edge when present, otherwise Playwright's Chromium
+    (run `python -m playwright install chromium` once on machines without Edge)."""
+    try:
+        return playwright.chromium.launch(channel="msedge", headless=True)
+    except Exception:
+        return playwright.chromium.launch(headless=True)
+
+
 def browser_checks(docdir):
     from playwright.sync_api import sync_playwright
     docdir=Path(docdir); screenshots=docdir/"previews/browser"; screenshots.mkdir(parents=True,exist_ok=True)
     errors=[]; pages=[]
     with sync_playwright() as playwright:
-        browser=playwright.chromium.launch(channel="msedge",headless=True)
+        browser=launch_browser(playwright)
         try:
             tab=browser.new_page(viewport={"width":1100,"height":900},device_scale_factor=1)
             tab.on("pageerror",lambda error:errors.append(str(error)))

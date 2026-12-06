@@ -67,8 +67,10 @@ networkx==3.7
 numpy==2.2.6
 omegaconf==2.4.0
 onnxruntime==1.32.0
-opencv-python==5.1.0.95
-opencv-python-headless==5.1.0.95
+opencv-python==5.1.0.95; sys_platform != "darwin"
+opencv-python==5.0.0.93; sys_platform == "darwin"
+opencv-python-headless==5.1.0.95; sys_platform != "darwin"
+opencv-python-headless==5.0.0.93; sys_platform == "darwin"
 openpyxl==3.1.5
 orjson==3.13.0
 ormsgpack==1.13.1
@@ -97,7 +99,7 @@ python-dotenv==1.2.4
 python-multipart==0.0.33
 python-pptx==1.0.2
 pytz==2026.6
-pywin32==312
+pywin32==312; sys_platform == "win32"
 PyYAML==6.0.3
 rapidocr==3.10.0
 rapidocr-onnxruntime==1.4.4

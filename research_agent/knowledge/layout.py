@@ -34,8 +34,13 @@ def _docling_layout(source, work):
     from docling.document_converter import DocumentConverter, PdfFormatOption
     from docling.datamodel.base_models import InputFormat
     from docling.datamodel.pipeline_options import PdfPipelineOptions, RapidOcrOptions
+    from docling.datamodel.accelerator_options import AcceleratorOptions
     from docling.backend.pypdfium2_backend import PyPdfiumDocumentBackend
     options = PdfPipelineOptions()
+    # "auto" would pick MPS on Apple Silicon but CPU on the Windows lock (CPU-only torch);
+    # pin CPU so layout results do not depend on the machine. Override with KNOWLEDGE_DOCLING_DEVICE.
+    device = os.environ.get("KNOWLEDGE_DOCLING_DEVICE", "cpu")
+    options.accelerator_options = AcceleratorOptions(num_threads=4, device=device)
     local_models = Path(__file__).resolve().parents[2]/"data/models/docling"
     if (local_models/"ds4sd--docling-layout-heron/download-provenance.json").exists() and (local_models/"ds4sd--docling-models/download-provenance.json").exists():
         options.artifacts_path = local_models
@@ -65,7 +70,7 @@ def _docling_layout(source, work):
     result = _converter.convert(source)
     data = result.document.export_to_dict()
     write(Path(work)/"docling-provenance.json", {"table_structure_inference": options.do_table_structure,
-          "ocr": True, "backend": "pypdfium2", "artifacts": str(local_models),
+          "ocr": True, "backend": "pypdfium2", "artifacts": str(local_models), "device": device,
           "status": str(result.status), "scope": "layout_and_ocr_candidates_not_semantic_acceptance"})
     write(Path(work) / "docling.json", data)
     return data

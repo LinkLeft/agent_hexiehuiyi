@@ -1,6 +1,6 @@
 # 给编程助手（Codex 等）的操作说明
 
-本项目不调用生成式模型 API。需要模型判断的步骤，例如为每份研报撰写核心观点、问答流程中的规划与作答，会被导出为任务文件，由你（在本机运行的助手）完成后通过命令导入。本文件说明这些任务该怎么做。环境搭建和全部命令见 `README.md` 的"从零开始运行"。
+本项目不调用生成式模型 API。需要模型判断的步骤，例如为每份研报撰写核心观点、问答流程中的规划与作答，会被导出为任务文件，由你（在本机运行的助手）完成后通过命令导入。本文件第 1 节说明刚 clone 下来时如何搭建和跑通，第 2、3 节说明这些任务该怎么做。全部命令见 `README.md` 的"从零开始运行"。
 
 ## 0. 约定
 
@@ -17,11 +17,63 @@
 - 不要编造块编号、数值、日期或出处。拿不准的内容宁可不写。
 - 除非用户明确要求，不要执行 `git commit` / `git push`，不要删除 `outputs/` 和 `data/` 下的任何文件。
 
-## 1. 撰写核心观点（summary 任务）
+## 1. 刚 clone 下来：首次搭建
+
+用户说"把这个项目跑起来""按 README 搭好环境"，或者仓库里还没有 `.venv/` 时，先做这一节。具体命令以 `README.md` 的"从零开始运行"为准，这里写的是顺序、要先确认的事和常见问题。
+
+### 1.1 先检查环境
+
+- **系统和芯片**：支持 Windows x64 和 Apple Silicon Mac（macOS 14 及以上）。
+  - 检查方法：macOS 运行 `uname -m`（应为 `arm64`）和 `sw_vers -productVersion`；Windows 在 PowerShell 运行 `$env:PROCESSOR_ARCHITECTURE`。
+  - Intel Mac、macOS 13 及以下不受支持（依赖没有对应安装包）。直接告诉用户，不要改锁文件去绕过。
+- **Python 3.12 及以上**：macOS 运行 `python3.12 --version`，Windows 运行 `python --version`。没有就请用户安装（Mac：`brew install python@3.12` 或 python.org 安装包），不要换别的版本建环境。
+- **网络**：装依赖约 2 GB、下模型约 1.3 GB，需要访问 PyPI 和 huggingface.co。如果你的沙箱禁止联网，先向用户申请权限。国内网络可设置 `HF_ENDPOINT=https://hf-mirror.com`。
+- **磁盘**：至少预留 5 GB。
+
+### 1.2 开始前一次性问清用户
+
+1. **研报 PDF 从哪来**（PDF 不在仓库里）：
+   - A. 本机已有 PDF：问清所在目录；
+   - B. 从原投研系统获取：需要原系统 MCP 的访问地址（含 key）和两颗星球的群组 ID；
+   - C. 暂时没有：只搭环境、跑测试和 demo。
+2. **入库时要不要生成核心观点**：默认要，由你按第 2 节撰写；不要时入库加 `--no-summary`。
+
+凭据只能放在环境变量（`VISIONE_MCP_URL`、`VISIONE_SOURCE_GROUPS`）或被 git 忽略的 `source_groups.local.json` 里，不要写进任何会被提交的文件，也不要在回复中原样显示 key。不要猜测或编造凭据。
+
+### 1.3 搭建步骤
+
+1. 建虚拟环境：macOS `python3.12 -m venv .venv`；Windows `python -m venv .venv`。
+2. 依次安装 `requirements.lock.txt` 和 `requirements-knowledge-lock.txt`。
+3. `python -m research_agent.knowledge doctor`：五项都应为 true。
+4. `python -m unittest discover -s tests`：应全部通过，其中 1 项因缺本地实验脚本被跳过（skipped），属正常。
+5. `python -m research_agent.knowledge fetch-models --with-retrieval`：下载模型。中断后重新执行即可。必须执行这一步，不要让程序首次运行时自动下载。
+6. `python -m research_agent demo`：输出 `"status": "completed"` 即编排正常。
+
+### 1.4 常见问题
+
+| 现象 | 处理 |
+|---|---|
+| 装依赖或下模型时网络错误、连接被拒 | 沙箱禁止联网，向用户申请权限后重试 |
+| Mac 上 pip 开始从源码编译 opencv、torch，或提示找不到版本 | 多半是 Intel Mac 或 macOS 低于 14，不受支持，告诉用户 |
+| Windows 上跑测试卡住不动 | 沙箱限制了本地 socket（asyncio 初始化会卡住），申请放宽权限后重跑；不要为此改代码 |
+| 下载模型报 401 | 本机存有过期的 HuggingFace 登录令牌，请用户删除 `~/.cache/huggingface/token` 或重新登录 |
+| `fetch` 报"未配置来源群组 ID" | 见 1.2 的 B，向用户要群组 ID |
+| 用户拷来了 Windows 上生成的 `outputs/` | 证据包目录（`candidate/`）可以用；批次目录和索引里是原电脑的绝对路径，要重新建索引 |
+
+### 1.5 有了 PDF 后，跑通一次完整流程
+
+1. **写清单**：方式 A 按 README 第 4 步的格式写 `tmp/manifest.json`，`path` 用绝对路径；方式 B 运行 `python -m research_agent fetch ...`，生成的 `outputs/<run_id>/state.json` 直接当清单用。
+2. **入库**：`python -m research_agent.knowledge build <清单> outputs/<批次名> --as-of <今天日期>`。完成后状态为 `waiting_for_summary`；加了 `--no-summary` 则直接是 `needs_review`。
+3. **写核心观点**：按第 2 节处理该批次，最后 `resume`。
+4. **建索引**：`python -m research_agent.rag index outputs/<批次名>/index.sqlite3 <各 candidate 目录> --experimental --grounded-regions --model-cache data/models`。索引路径必须是新文件。
+5. **检索一次试试**：`python -m research_agent.rag search <索引> "<英文关键词>" --mode hybrid --typed-delivery --model-cache data/models`。
+6. **向用户汇报**：环境和测试结果；入库了哪些报告及体积（见 `outputs/<批次名>/report.json`）；索引位置；接下来能做什么（问答按第 3 节进行；人工审查 `knowledge review` 需要用户本人完成）。
+
+## 2. 撰写核心观点（summary 任务）
 
 用户说"处理核心观点""写核心观点""把待写核心观点的报告处理掉"等，指的就是这个任务。
 
-### 1.1 找到待处理的报告
+### 2.1 找到待处理的报告
 
 ```
 python -m research_agent.knowledge summary-tasks <批次目录>
@@ -39,7 +91,7 @@ python -m research_agent.knowledge summary-tasks <批次目录>
 | `task_sha256` | 任务文件的哈希 |
 | `response_template` | 结果模板，已填好 `task_id`、`task_sha256`、`actor`；你只需填 `context_id`（当前是占位文字）和 `result` |
 
-### 1.2 读懂报告
+### 2.2 读懂报告
 
 一次只处理一份报告。打开 `task_path` 指向的任务文件：
 
@@ -56,7 +108,7 @@ python -m research_agent.knowledge summary-tasks <批次目录>
 - **不要用**：报告末尾的披露和免责声明部分，包括 Disclosure Section、Analyst Certification、评级定义、覆盖公司列表、评级和目标价的历史图表。它们是合规内容，不是本报告的论证。
 - 摩根士丹利模板第 1 页右栏的评级、目标价、盈利预测表已在入库时按规则删除，`blocks` 里不会有。不要凭印象把这些内容补进来，也不要从披露部分的图表里找来补上。
 
-### 1.3 写结果
+### 2.3 写结果
 
 把 `response_template` 复制一份，填好 `context_id` 和 `result`，保存为 `tmp/summary-<文档ID>.json`：
 
@@ -97,7 +149,7 @@ python -m research_agent.knowledge summary-tasks <批次目录>
                    "quote": "saw a 10-17% re-rating on November 11", "source_block_ids": ["p0001-d0008"]}]}
 ```
 
-### 1.4 导入
+### 2.4 导入
 
 ```
 python -m research_agent.knowledge summary-import <document> tmp/summary-<文档ID>.json
@@ -118,7 +170,7 @@ python -m research_agent.knowledge summary-import <document> tmp/summary-<文档
 
 同一份报告连续 3 次被拒，就跳过它，最后向用户说明原因。
 
-### 1.5 继续流程并汇报
+### 2.5 继续流程并汇报
 
 本批次的报告都处理完后运行：
 
@@ -128,7 +180,7 @@ python -m research_agent.knowledge resume <批次目录>
 
 已导入的报告会进入"等待审查"（`needs_review`）。再运行一次 `summary-tasks`，确认没有遗漏。最后向用户汇报：处理了哪些报告，哪些被跳过、原因是什么。核心观点由你撰写，**不等于人工审查通过**，审查仍由用户另行完成。
 
-## 2. 问答流程（rag 任务）
+## 3. 问答流程（rag 任务）
 
 用户用 `rag start` 启动问答后，流程会在 plan、assess、answer、review 四个阶段暂停，等待结果。循环如下：
 

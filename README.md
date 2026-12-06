@@ -4,14 +4,29 @@
 
 ## 从零开始运行（新电脑）
 
-以下步骤已在全新 clone 的目录中逐条实测。命令都在仓库根目录的 PowerShell 中执行。本节之后的内容是开发记录，其中链接的 md 文档和 `outputs/` 目录没有纳入版本库，在仓库中打不开属正常。
+以下步骤已在全新 clone 的目录中逐条实测（Windows）。命令都在仓库根目录执行，以 Windows PowerShell 为例；macOS 的写法见第 0 步的对照表。本节之后的内容是开发记录，其中链接的 md 文档和 `outputs/` 目录没有纳入版本库，在仓库中打不开属正常。
+
+用 Codex 等编程助手时，可以直接让它"按 README 把项目跑起来"：仓库根目录的 `AGENTS.md` 写明了首次搭建的步骤、开始前需要向你确认的事项和常见问题。
 
 ### 0. 环境要求
 
-- Windows 10/11（依赖锁文件固定了 `pywin32`），Python 3.12 及以上。
-- 能访问 PyPI 与 huggingface.co。国内网络可先设置 `$env:HF_ENDPOINT = "https://hf-mirror.com"`，第 2 步下载后仍按官方哈希校验。
+- 系统：Windows 10/11（x64），或 Apple Silicon Mac（M1–M4，macOS 14 及以上）。**Intel Mac 不支持**：torch、onnxruntime 等固定版本没有 Intel Mac 安装包。
+- Python 3.12 及以上。Mac 可用 `brew install python@3.12` 或 python.org 的安装包。
+- 能访问 PyPI 与 huggingface.co。国内网络可先设置 `HF_ENDPOINT=https://hf-mirror.com`，第 2 步下载后仍按官方哈希校验。
 - 磁盘：虚拟环境约 2 GB（含 torch），模型约 1.3 GB。
-- 只有旧的 PDF→HTML 转换流程（`convert`）需要本机安装 Microsoft Edge。
+- 只有旧的 PDF→HTML 转换流程（`convert`）需要浏览器：优先用本机的 Microsoft Edge；没有 Edge 时（如 Mac）先运行一次 `python -m playwright install chromium`。
+
+下文命令以 Windows PowerShell 为例，macOS 按下表替换：
+
+| 项目 | Windows PowerShell | macOS（zsh / bash） |
+|---|---|---|
+| 项目里的 Python | `.\.venv\Scripts\python.exe` | `.venv/bin/python` |
+| 路径分隔符 | `outputs\batch1` | `outputs/batch1` |
+| 设置环境变量 | `$env:HF_ENDPOINT = "..."` | `export HF_ENDPOINT="..."` |
+| 复制文件 | `Copy-Item a b` | `cp a b` |
+| 离线 demo 脚本 | `.\run-demo.ps1` | `./run-demo.sh` |
+
+Mac 与 Windows 的两处差异：Mac 上 opencv 固定为 5.0.0.93（5.1 的 Mac 安装包要求 macOS 15）；Docling 在两边都固定用 CPU 运行，保证入库结果一致（可用环境变量 `KNOWLEDGE_DOCLING_DEVICE` 改为 `mps` 等）。
 
 ### 1. 建环境、装依赖
 
@@ -23,6 +38,18 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements-knowledge-lock.txt
 .\.venv\Scripts\python.exe -m research_agent.knowledge doctor   # 五项都应为 true
 .\.venv\Scripts\python.exe -m unittest discover -s tests        # 应全部通过；1 项因缺本地实验脚本而跳过
+```
+
+macOS：
+
+```bash
+git clone https://github.com/LinkLeft/agent_hexiehuiyi.git
+cd agent_hexiehuiyi
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -r requirements.lock.txt
+.venv/bin/python -m pip install -r requirements-knowledge-lock.txt
+.venv/bin/python -m research_agent.knowledge doctor
+.venv/bin/python -m unittest discover -s tests
 ```
 
 第一个依赖文件只够运行离线 demo 和资料获取；入库压缩与 RAG 需要第二个（docling、torch 等）。
@@ -233,6 +260,8 @@ PDF 保存在 `data/files/`。运行生成的 `outputs/<run_id>/state.json` 可�
 - **跳过第 2 步、由程序自动下载模型时报 401 或 WinError 1314**：401 是本机存有已过期的 HuggingFace 登录令牌（删除 `%USERPROFILE%\.cache\huggingface\token` 或重新登录）；1314 是无权创建符号链接。两种情况都执行第 2 步即可解决。
 - **`rag index` 报 `Candidate packages require explicit experimental mode`**：加 `--experimental`，见第 6 步。
 - **`fetch` 报"未配置来源群组 ID"**：见第 4 步方式 B。
+- **Mac 上安装依赖时开始从源码编译 opencv 或 torch，或提示找不到版本**：通常是 Intel Mac 或 macOS 低于 14，这两种情况不受支持。
+- **把 Windows 上生成的数据拷到另一台电脑**：证据包目录（`candidate/`）只用相对路径，可以直接拷贝；但入库批次目录和索引文件里记录的是原电脑的绝对路径，拷过去不能直接用，要用拷过去的证据包重新建索引。
 - **入库停在 `waiting_for_summary`**：这是在等核心观点，见第 5 步"核心观点任务"；不需要时入库加 `--no-summary`。
 
 ---

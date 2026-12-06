@@ -44,7 +44,7 @@ PyMuPDF==1.27.2.2
 pypdf==7.1.0
 python-dotenv==1.2.4
 python-multipart==0.0.33
-pywin32==312
+pywin32==312; sys_platform == "win32"
 PyYAML==6.0.3
 referencing==0.37.0
 requests==2.34.2
