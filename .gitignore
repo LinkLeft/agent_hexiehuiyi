@@ -21,4 +21,5 @@ source_groups.local.json
 # Experiment records and stage reports (Markdown), keep only README
 *.md
 !README.md
+!AGENTS.md
 阶段性汇报/

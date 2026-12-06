@@ -92,6 +92,8 @@ PDF 保存在 `data/files/`。运行生成的 `outputs/<run_id>/state.json` 可�
 
 #### 核心观点任务
 
+**用 Codex 等能执行命令的编程助手时，不需要手动操作**：对它说"把 outputs\batch1 里待写核心观点的报告处理掉"即可。仓库根目录的 `AGENTS.md` 写明了完整步骤和质量要求，助手会自动读取并依次完成"列出任务 → 阅读报告 → 撰写 → 导入 → 继续运行"。只用 ChatGPT 网页版或聊天窗口时，才需要按下面的命令手动操作。
+
 ```powershell
 # 列出等待撰写核心观点的报告：输出任务文件路径、task_sha256 和结果模板
 .\.venv\Scripts\python.exe -m research_agent.knowledge summary-tasks outputs\batch1
@@ -112,7 +114,7 @@ PDF 保存在 `data/files/`。运行生成的 `outputs/<run_id>/state.json` 可�
                    "source_block_ids": ["p0001-d0007"]}]}
 ```
 
-（示例取自"大摩-中国光模块"报告，块编号和摘录均已在真实证据包上校验通过。）
+（示例取自"大摩-中国光模块"报告，在 Docling 解析的证据包上校验通过。块编号随解析方式和批次变化，实际撰写时以任务文件中的 `blocks` 为准。）
 
 - 三部分依次是：核心观点（1–5 条）、核心论证思路（1–8 条，按推理顺序）、关键论据（1–15 条，`type` 为 `data` / `event` / `other`）。每条不超过 800 字。
 - 每条都必须在 `source_block_ids` 里写出依据的原文块，块编号必须存在。`data` 类论据必须附 `quote`，且须能在所引的原文块里逐字找到；只有所引的块全是没有原生文字的图表时才可省略。
@@ -152,7 +154,7 @@ PDF 保存在 `data/files/`。运行生成的 `outputs/<run_id>/state.json` 可�
 
 #### GPT 结果文件格式
 
-每个阶段的结果文件外层格式相同，`rag pending` 输出的 `response_template` 已经填好前两项：
+每个阶段的结果文件外层格式相同。`rag pending` 输出的 `response_template` 已经填好 `task_id`、`task_sha256` 和 `actor`，只需填写 `context_id` 和 `result`：
 
 ```json
 {
